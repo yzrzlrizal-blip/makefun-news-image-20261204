@@ -9,6 +9,7 @@ import hashlib
 import os
 import struct
 import sys
+import zlib
 
 MAX_BYTES = 1048576
 EXPECTED_WIDTH = 1024
@@ -41,8 +42,28 @@ def check_png(data):
     width, height = struct.unpack(">II", data[16:24])
     if (width, height) != (EXPECTED_WIDTH, EXPECTED_HEIGHT):
         fail("entry.png is %dx%d, expected 1024x1024" % (width, height))
-    if not data.endswith(b"\x00\x00\x00\x00IEND\xaeB`\x82"):
-        fail("entry.png does not end with a valid IEND chunk")
+    # Walk every chunk and verify its CRC, so a truncated or
+    # corrupted image fails here instead of reaching the judge.
+    pos, seen_iend = 8, False
+    while pos < len(data):
+        if pos + 8 > len(data):
+            fail("entry.png ends in the middle of a chunk header")
+        length, ctype = struct.unpack(">I4s", data[pos:pos + 8])
+        end = pos + 12 + length
+        if end > len(data):
+            fail("entry.png ends in the middle of a %s chunk" % ctype.decode("latin-1"))
+        stored = struct.unpack(">I", data[end - 4:end])[0]
+        actual = zlib.crc32(data[pos + 4:end - 4]) & 0xFFFFFFFF
+        if stored != actual:
+            fail("%s chunk CRC mismatch" % ctype.decode("latin-1"))
+        if ctype == b"IEND":
+            seen_iend = True
+            if end != len(data):
+                fail("entry.png has trailing bytes after IEND")
+            break
+        pos = end
+    if not seen_iend:
+        fail("entry.png has no IEND chunk")
 
 
 def main():
